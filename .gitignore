@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 *.tmp
 .empryo/
+.worktrees/
+AGENTS.md
+EMPRYO.md
