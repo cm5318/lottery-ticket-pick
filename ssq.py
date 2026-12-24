@@ -205,6 +205,7 @@ def run_analysis(refresh=False):
     red_stats = analyzer.number_stats(draws, "reds", analyzer.REDS, 6)
     blue_stats = analyzer.number_stats(draws, "blues", analyzer.BLUES, 1)
     shape = analyzer.shape_stats(draws)
+    shape_profile = analyzer.shape_profile(draws)
     bundle = {
         "draws": draws,
         "source": cache["source"],
@@ -213,6 +214,10 @@ def run_analysis(refresh=False):
         "blue_stats": blue_stats,
         "shape": shape,
         "recommended": analyzer.recommend_tickets(red_stats, blue_stats, shape, 5),
+        "shape_profile": shape_profile,
+        "shape_first": analyzer.shape_first_tickets(draws, shape_profile, 5),
+        "cold_pool": analyzer.cold_pool(red_stats),
+        "cold": analyzer.cold_tickets(red_stats, blue_stats, shape, 5),
         "random_tickets": analyzer.random_tickets(5),
     }
     REPORT_PATH.write_text(analyzer.build_report_html(bundle), encoding="utf-8")
@@ -234,6 +239,14 @@ def print_summary(bundle):
     print()
     print("推荐 5 注（评分加权 + 形态约束）：")
     for i, ticket in enumerate(bundle["recommended"], 1):
+        reds = " ".join(f"{r:02d}" for r in ticket["reds"])
+        print(f"  {i}. 红 {reds} | 蓝 {ticket['blue']:02d}")
+    print("备选 A · 形态蒙特卡洛 5 注（只看形态，不看号码热度）：")
+    for i, ticket in enumerate(bundle["shape_first"], 1):
+        reds = " ".join(f"{r:02d}" for r in ticket["reds"])
+        print(f"  {i}. 红 {reds} | 蓝 {ticket['blue']:02d}")
+    print("备选 B · 冷号回补 5 注（只买当前最冷）：")
+    for i, ticket in enumerate(bundle["cold"], 1):
         reds = " ".join(f"{r:02d}" for r in ticket["reds"])
         print(f"  {i}. 红 {reds} | 蓝 {ticket['blue']:02d}")
     print("随机对照 5 注（secrets 纯随机）：")

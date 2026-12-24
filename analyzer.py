@@ -217,6 +217,148 @@ def random_tickets(count=5):
     ]
 
 
+# ---------- 备选维度：形态蒙特卡洛 / 冷号回补 ----------
+
+# 形态蒙特卡洛参数：可自行调整。这里只看“一期开出来长什么样”，号码本身的频次、遗漏不参与。
+SHAPE_FIRST_CONFIG = {
+    "trials": 200000,  # 随机组合的抽样次数
+    "blue_top_n": 5,   # 蓝球取历史出现次数最多的前几个
+}
+
+# 冷号回补参数：只在当前遗漏最长的一批红球里选号。
+COLD_CONFIG = {
+    "pool_size": 12,   # 冷号池 = 当前遗漏最长的 12 个红球
+}
+
+
+def _consec_groups(reds):
+    """连号组数：长度 >= 2 的连续段个数（3 连号算 1 组）。"""
+    ordered = sorted(reds)
+    groups, run = 0, 1
+    for a, b in zip(ordered, ordered[1:]):
+        if b - a == 1:
+            run += 1
+        else:
+            if run >= 2:
+                groups += 1
+            run = 1
+    if run >= 2:
+        groups += 1
+    return groups
+
+
+def _max_run(reds):
+    """最长连续段长度。"""
+    ordered = sorted(reds)
+    best = run = 1
+    for a, b in zip(ordered, ordered[1:]):
+        run = run + 1 if b - a == 1 else 1
+        best = max(best, run)
+    return best
+
+
+def shape_profile(draws):
+    """从全部期数提炼最常见形态：和值区间、奇偶比、三区、连号组数/最长连号、与上期重号个数。"""
+    shape = shape_stats(draws)
+    odd_count = shape["odd_dist"].most_common(1)[0][0]
+    zone_key = shape["zone_dist"].most_common(1)[0][0]
+    return {
+        "sum_low": shape["sum_low"],
+        "sum_high": shape["sum_high"],
+        "odd_count": odd_count,
+        "zone": [int(x) for x in zone_key.split(":")],
+        "consec_groups": Counter(_consec_groups(d["reds"]) for d in draws).most_common(1)[0][0],
+        "max_run": Counter(_max_run(d["reds"]) for d in draws).most_common(1)[0][0],
+        "repeat_count": shape["repeat_dist"].most_common(1)[0][0],
+        "consec_ratio": shape["consec_ratio"],
+        "repeat_mean": (
+            sum(k * v for k, v in shape["repeat_dist"].items()) / shape["total_pairs"]
+            if shape["total_pairs"] else 0.0
+        ),
+    }
+
+
+def _matches_profile(reds, profile, latest_reds):
+    """组合是否完全命中“最常见形态”。"""
+    if not profile["sum_low"] <= sum(reds) <= profile["sum_high"]:
+        return False
+    if sum(1 for r in reds if r % 2 == 1) != profile["odd_count"]:
+        return False
+    if zone_counts(reds) != profile["zone"]:
+        return False
+    if _consec_groups(reds) != profile["consec_groups"] or _max_run(reds) != profile["max_run"]:
+        return False
+    return len(set(reds) & latest_reds) == profile["repeat_count"]
+
+
+def top_blues(draws, count=None):
+    """近 N 期蓝球出现次数排行（次数相同号码小者优先）。"""
+    count = SHAPE_FIRST_CONFIG["blue_top_n"] if count is None else count
+    counter = window_counter(draws, "blues", len(draws))
+    ordered = sorted(BLUES, key=lambda n: (-counter[n], n))
+    return ordered[:count]
+
+
+def shape_first_tickets(draws, profile, count=5, trials=None):
+    """A · 形态蒙特卡洛：先定“正常一期长什么样”，再随机造出符合这个长相的组合。
+
+    随机从 33 个红球里抽 6 个，跑 trials 次，只保留和值/奇偶/三区/连号/重号全部命中
+    profile 的组合，再从命中池里随机取 count 注互不重复的号码。
+    号码自身的出现频次和当前遗漏完全不参与打分或加权。
+    蓝球规则：取近 N 期出现次数最多的前 count 个号（次数相同取号码小者），按顺序配注。
+    """
+    trials = SHAPE_FIRST_CONFIG["trials"] if trials is None else trials
+    rng = random.Random(secrets.randbits(64))
+    latest_reds = set(draws[0]["reds"])
+    matches = set()
+    for _ in range(trials):
+        reds = sorted(rng.sample(REDS, 6))
+        if _matches_profile(reds, profile, latest_reds):
+            matches.add(tuple(reds))
+    if len(matches) < count:
+        raise RuntimeError("形态条件下未能抽到足够的候选组合，请放宽形态约束")
+    picked = rng.sample(sorted(matches), count)
+    tickets = [{"reds": list(reds), "blue": None} for reds in picked]
+    for ticket, blue in zip(tickets, top_blues(draws, count)):
+        ticket["blue"] = blue
+    return tickets
+
+
+def cold_pool(red_stats, size=None):
+    """冷号池：按当前遗漏从长到短取最冷的一批红球（遗漏相同号码小者优先）。"""
+    size = COLD_CONFIG["pool_size"] if size is None else size
+    ordered = sorted(REDS, key=lambda n: (-red_stats[n]["current_omission"], n))
+    return ordered[:size]
+
+
+def cold_tickets(red_stats, blue_stats, shape, count=5):
+    """B · 冷号回补：和主推（偏热号 + 遗漏回补）相反，只买当前最冷的一批。
+
+    在冷号池内随机抽 6 个红球，沿用主推的约束（奇偶 2:4~4:2、和值在均值±1σ、
+    每区最多 3 个、不含 4 连号、count 注互不重复），取 count 注。
+    蓝球取当前遗漏最长的 count 个号，从长到短依次配注。
+    """
+    rng = random.Random(secrets.randbits(64))
+    pool = cold_pool(red_stats)
+    bounds = (shape["sum_low"], shape["sum_high"])
+    tickets, seen = [], set()
+    for _ in range(20000):
+        if len(tickets) >= count:
+            break
+        reds = sorted(rng.sample(pool, 6))
+        key = tuple(reds)
+        if key in seen or not _ticket_ok(reds, bounds):
+            continue
+        seen.add(key)
+        tickets.append({"reds": reds, "blue": None})
+    if len(tickets) < count:
+        raise RuntimeError("冷号池内未能生成足够的注数，请加大 COLD_CONFIG['pool_size']")
+    cold_blues = sorted(BLUES, key=lambda n: (-blue_stats[n]["current_omission"], n))[:count]
+    for ticket, blue in zip(tickets, cold_blues):
+        ticket["blue"] = blue
+    return tickets
+
+
 # ---------- HTML 报告 ----------
 
 CSS = """
@@ -237,6 +379,8 @@ h3{font-size:14px;margin:14px 0 6px;color:#3b4a5e}
 .tag{display:inline-block;font-size:11px;padding:1px 8px;border-radius:999px;margin-left:6px;vertical-align:middle;font-weight:600}
 .tag.pick{background:#fde8e6;color:#b3352c}
 .tag.ctrl{background:#e5eefc;color:#2b5fb0}
+.tag.shape{background:#e6f4ea;color:#1e7a46}
+.tag.cold{background:#eef1f6;color:#4a5a70}
 .meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px}
 .meta-item{background:#f8fafc;border:1px solid #e8edf3;border-radius:10px;padding:9px 12px;min-width:0}
 .meta-item .k{font-size:12px;color:#6b7a8d}
@@ -399,6 +543,24 @@ def build_report_html(bundle):
         + "</div></div>"
     )
 
+    profile = bundle["shape_profile"]
+    zone_txt = ":".join(str(z) for z in profile["zone"])
+    alt_a_note = html.escape(
+        f"规则：先用近 {total} 期统计出最常见的形态——和值 {profile['sum_low']}~{profile['sum_high']}、"
+        f"奇偶 {profile['odd_count']}:{6 - profile['odd_count']}、三区 {zone_txt}、"
+        f"{profile['consec_groups']} 组 {profile['max_run']} 连号、与最新一期重号 {profile['repeat_count']} 个；"
+        f"再随机抽 6 个红球跑 {SHAPE_FIRST_CONFIG['trials']} 次，只保留完全命中这些形态的组合，"
+        f"从中随机取 {len(bundle['shape_first'])} 注互不重复。号码自身的出现频次与遗漏完全不参与打分。"
+        f"蓝球取近 {total} 期出现次数最多的 {len(bundle['shape_first'])} 个号（次数相同取号码小者），按顺序配注。"
+    )
+    pool_txt = "、".join(f"{n:02d}" for n in bundle["cold_pool"])
+    alt_b_note = html.escape(
+        f"规则：按当前遗漏期数从长到短取最冷的 {len(bundle['cold_pool'])} 个红球组成冷号池（{pool_txt}），"
+        f"在池内随机抽 6 个，沿用主推的形态约束（奇偶 2:4~4:2、和值 {shape['sum_low']}~{shape['sum_high']}、"
+        f"每区最多 3 个、不含 4 连号、{len(bundle['cold'])} 注互不重复）。"
+        f"蓝球取当前遗漏最长的 {len(bundle['cold'])} 个号，从长到短依次配注。"
+    )
+
     recent_html = "".join(
         f'<div class="ticket"><span class="idx">{i}</span>'
         + "".join(f'<span class="ball sm red">{r:02d}</span>' for r in draw["reds"])
@@ -413,6 +575,14 @@ def build_report_html(bundle):
         f'<section><h2>当前遗漏与历史最大遗漏</h2><p class="note">遗漏 = 连续未开出的期数，0 表示最新一期刚开出；历史最大遗漏统计自本数据窗口。橙色卡片表示当前遗漏已达到窗口内历史最大值。</p>{omission_html}</section>',
         f'<section><h2>整体形态统计</h2><p class="note">基于全部 {total} 期；重号个数对比的是相邻两期，共 {shape["total_pairs"]} 对。</p><div class="stats-grid">{shape_cards}</div>{shape_dist}</section>',
         f'<section><h2>推荐 5 注 <span class="tag pick">评分加权 + 约束筛选</span></h2><p class="note">按评分加权随机抽样生成候选，再筛掉不满足形态约束的组合：奇偶比 2:4~4:2、和值在 {shape["sum_low"]}~{shape["sum_high"]}、三区不扎堆、不含 4 连号、5 注互不相同。约束不提高任何中奖概率。</p>{_ticket_html(bundle["recommended"], "pick", "统计推荐")}</section>',
+        f'<section><h2>备选维度 · 换个思路 <span class="tag ctrl">与主推哲学不同</span></h2>'
+        '<p class="note">两组备选分别换掉主推的一个前提：A 不看号码热度、只复制历史最常见形态；B 反过来只买当前最冷。概率与主推完全相同，仅供对比。</p>'
+        '<h3>A · 形态蒙特卡洛 <span class="tag shape">只看形态</span></h3>'
+        f'<p class="note">{alt_a_note}</p>'
+        f'{_ticket_html(bundle["shape_first"], "shape", "形态蒙特卡洛")}'
+        '<h3>B · 冷号回补 <span class="tag cold">只买当前最冷</span></h3>'
+        f'<p class="note">{alt_b_note}</p>'
+        f'{_ticket_html(bundle["cold"], "cold", "冷号回补")}</section>',
         f'<section><h2>随机对照 5 注 <span class="tag ctrl">secrets 纯随机</span></h2><p class="note">用 Python secrets 模块直接从号码池随机抽取，概率与推荐号完全相同，方便直观对比。</p>{_ticket_html(bundle["random_tickets"], "ctrl", "随机对照")}</section>',
     ]
 
