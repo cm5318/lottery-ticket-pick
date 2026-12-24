@@ -174,7 +174,7 @@ def _weighted_sample(rng, items, weights, k):
 
 
 def _ticket_ok(reds, bounds):
-    """约束：奇偶 2:4~4:2、和值在均值±1σ 区间、三区不扎堆（每区不超过 3 个且至少占两区）、不含 4 连号。"""
+    """约束：奇偶 2:4~4:2、和值在均值±1σ 区间、三区不扎堆（每区最多 3 个，故必然至少覆盖两区）、不含 4 连号。"""
     odd = sum(1 for r in reds if r % 2 == 1)
     if not 2 <= odd <= 4:
         return False
@@ -403,7 +403,7 @@ def build_report_html(bundle):
         f'<div class="ticket"><span class="idx">{i}</span>'
         + "".join(f'<span class="ball sm red">{r:02d}</span>' for r in draw["reds"])
         + f'<span class="sep">+</span><span class="ball sm blue">{draw["blue"]:02d}</span>'
-        + f'<span class="meta">期号 {draw["code"]} · {draw["date"]} · 和值 {sum(draw["reds"])}</span></div>'
+        + f'<span class="meta">期号 {html.escape(str(draw["code"]))} · {html.escape(str(draw["date"]))} · 和值 {sum(draw["reds"])}</span></div>'
         for i, draw in enumerate(draws[:10], 1)
     )
     sections = [
@@ -423,7 +423,7 @@ def build_report_html(bundle):
         f"<style>{CSS}</style>"
         '</head><body><div class="wrap">'
         '<header><h1>双色球选号分析 <span class="tag pick">统计 + 娱乐</span></h1>'
-        f'<p class="sub">数据期号 {earliest["code"]} ~ {latest["code"]}，共 {total} 期 · 仅供娱乐，不构成任何投注建议</p></header>'
+        f'<p class="sub">数据期号 {html.escape(str(earliest["code"]))} ~ {html.escape(str(latest["code"]))}，共 {total} 期 · 仅供娱乐，不构成任何投注建议</p></header>'
         f'<p class="disclaimer">{sentence}</p>'
         + "".join(sections)
         + f'<footer><p class="disclaimer">{sentence}</p></footer>'

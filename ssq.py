@@ -64,23 +64,46 @@ def fetch_from_cwl(limit=HISTORY_LIMIT):
     return draws
 
 
+def _strip_tags(text):
+    """去掉 <td> 内可能出现的嵌套标签，只留文本。"""
+    return re.sub(r"<[^>]+>", "", text).strip()
+
+
+def _parse_500_code(raw_code, date):
+    """把 500.com 的期号（如 26147 = 2026 年第 147 期）补全为 7 位；年份取自开奖日期，不硬编码世纪。"""
+    raw_code = raw_code.strip()
+    if raw_code.isdigit() and len(raw_code) >= 7:
+        return raw_code
+    year_match = re.match(r"(\d{4})", date or "")
+    if raw_code.isdigit() and len(raw_code) >= 3 and year_match:
+        return year_match.group(1) + raw_code[-3:]
+    return None
+
+
 def fetch_from_500(limit=HISTORY_LIMIT):
-    """备选数据源：500.com 历史开奖表格页（HTML）。"""
+    """备选数据源：500.com 历史开奖表格页（HTML）。
+
+    表格列序为：期号、6 个红球、蓝球、空占位、若干统计列、开奖日期（最后一列）；
+    单元格先剥掉嵌套标签再做数值校验，任何异常行直接跳过。
+    """
     url = f"{FIVE_HUNDRED_URL}?limit={limit}&sort=0"
     raw = _http_get(url).decode("gb2312", errors="ignore")
     draws = []
     for row in re.findall(r'<tr[^>]*class="t_tr1"[^>]*>(.*?)</tr>', raw, re.S):
         row = re.sub(r"<!--.*?-->", "", row, flags=re.S)
-        cells = [c.strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+        cells = [_strip_tags(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
         if len(cells) < 9:
             continue
-        code = cells[0] if len(cells[0]) >= 7 else "20" + cells[0]
-        draws.append({
-            "code": code,
-            "date": cells[-1],
-            "reds": sorted(int(c) for c in cells[1:7]),
-            "blue": int(cells[7]),
-        })
+        date = cells[-1]
+        code = _parse_500_code(cells[0], date)
+        if not code:
+            continue
+        try:
+            reds = sorted(int(c) for c in cells[1:7])
+            blue = int(cells[7])
+        except ValueError:
+            continue
+        draws.append({"code": code, "date": date, "reds": reds, "blue": blue})
     return draws
 
 
